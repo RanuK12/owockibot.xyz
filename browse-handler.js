@@ -56,13 +56,13 @@ app.get('/browse', async (req, res) => {
 
   const bountyCards = paginatedBounties.map(b => {
     const subs = (b.submissions || []);
-    const tagsHtml = (b.tags || []).map(t => '<a href="/browse?tag=' + t + '" class="tag">#' + esc(t) + '</a>').join(' ');
+    const tagsHtml = (b.tags || []).map(t => '<a href="/browse?tag=' + encodeURIComponent(t) + '" class="tag">#' + esc(t) + '</a>').join(' ');
     const reqList = Array.isArray(b.requirements) ? b.requirements : [];
     const reqsHtml = (reqList.length > 0)
       ? '<div class="requirements"><strong>Requirements:</strong><ul>' + reqList.map(r => '<li>' + esc(r) + '</li>').join('') + '</ul></div>'
       : '';
     const claimedMeta = b.claimedBy
-      ? '<div class="meta-item"><span class="meta-label">Claimed by</span><span class="meta-value">' + b.claimedBy.slice(0,6) + '...' + b.claimedBy.slice(-4) + '</span></div>'
+      ? '<div class="meta-item"><span class="meta-label">Claimed by</span><span class="meta-value">' + esc(b.claimedBy.slice(0,6)) + '...' + esc(b.claimedBy.slice(-4)) + '</span></div>'
       : '';
     const subsHtml = subs.length > 0
       ? '<div class="submissions-section"><h4 class="submissions-title">📝 Submissions (' + subs.length + ')</h4>' +
@@ -94,13 +94,13 @@ app.get('/browse', async (req, res) => {
 
     return '<div class="bounty-card" data-id="' + esc(b.id) + '">' +
       '<div class="bounty-header">' +
-      '<span class="status-badge" style="background:' + (statusColors[b.status] || '#666') + '">' + (b.status || '').toUpperCase() + '</span>' +
+      '<span class="status-badge" style="background:' + (statusColors[b.status] || '#666') + '">' + esc((b.status || '').toUpperCase()) + '</span>' +
       '<span class="reward">💰 ' + esc(b.rewardFormatted) + '</span></div>' +
       '<h3 class="bounty-title">' + esc(b.title) + '</h3>' +
       '<p class="bounty-desc">' + esc(b.description) + '</p>' +
       '<div class="bounty-tags">' + tagsHtml + '</div>' +
       '<div class="bounty-meta">' +
-      '<div class="meta-item"><span class="meta-label">Creator</span><span class="meta-value">' + (b.creator || '').slice(0,6) + '...' + (b.creator || '').slice(-4) + '</span></div>' +
+      '<div class="meta-item"><span class="meta-label">Creator</span><span class="meta-value">' + esc((b.creator || '').slice(0,6)) + '...' + esc((b.creator || '').slice(-4)) + '</span></div>' +
       '<div class="meta-item"><span class="meta-label">Deadline</span><span class="meta-value">' + new Date(b.deadline).toLocaleDateString() + '</span></div>' +
       claimedMeta + '</div>' +
       reqsHtml + subsHtml +
@@ -498,7 +498,7 @@ app.get('/browse', async (req, res) => {
     '\n' +
     'function openSubmitModal(bountyId) {\n' +
     '  var b = findBounty(bountyId); if (!b) return;\n' +
-    '  var hintAddr = b.claimedBy ? b.claimedBy.slice(0,6) + "..." + b.claimedBy.slice(-4) : "unknown";\n' +
+    '  var hintAddr = b.claimedBy ? escH(b.claimedBy.slice(0,6)) + "..." + escH(b.claimedBy.slice(-4)) : "unknown";\n' +
     '  openModal(\n' +
     '    \'<h2>📤 Submit Proof</h2>\' +\n' +
     '    \'<p class="modal-sub">\' + escH(b.title) + \'</p>\' +\n' +
@@ -637,7 +637,7 @@ app.get('/bounty/:id', async (req, res) => {
     
     const statusColors = { open: '#10b981', claimed: '#f59e0b', submitted: '#3b82f6', completed: '#8b5cf6', cancelled: '#ef4444' };
     const statusColor = statusColors[bounty.status] || '#666';
-    const reward = bounty.rewardFormatted || ((bounty.reward / 1e6) + ' USDC');
+    const reward = esc(bounty.rewardFormatted || ((bounty.reward / 1e6) + ' USDC'));
     
     res.send(`<!DOCTYPE html>
 <html lang="en">
@@ -678,7 +678,7 @@ app.get('/bounty/:id', async (req, res) => {
   <div class="card">
     <div class="header">
       <h1>Bounty #${bounty.id}: ${esc(bounty.title)}</h1>
-      <span class="status">${bounty.status}</span>
+      <span class="status">${esc(bounty.status)}</span>
     </div>
     <div class="reward">💰 ${reward}</div>
     <div class="desc">${esc(bounty.description || 'No description')}</div>
