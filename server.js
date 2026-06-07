@@ -14,6 +14,23 @@ const reputation = require('./reputation');
 const app = express();
 app.use(cors());
 
+// ============ SECURITY HEADERS ============
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.removeHeader('X-Powered-By');
+  next();
+});
+
+// ============ HTML ESCAPING (prevent XSS) ============
+function esc(str) {
+  if (typeof str !== 'string') str = String(str || '');
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+}
+
 // ============ MOD WALLETS ============
 // Mods can approve submissions (except their own - conflict of interest check)
 const MOD_WALLETS = [
@@ -101,12 +118,59 @@ function autograde(bounty, submission, proof) {
 }
 
 /**
+ * Check if a URL targets a private/internal network (SSRF prevention)
+ * Blocks: localhost, 127.x, 10.x, 172.16-31.x, 192.168.x, 169.254.x, metadata endpoints
+ */
+function isPrivateOrInternalUrl(urlStr) {
+  try {
+    const url = new URL(urlStr);
+    const hostname = url.hostname.toLowerCase();
+    
+    // Block non-http(s) protocols
+    if (!['http:', 'https:'].includes(url.protocol)) return true;
+    
+    // Block localhost variants
+    if (hostname === 'localhost' || hostname === '0.0.0.0' || hostname === '[::1]') return true;
+    
+    // Block metadata endpoints (AWS/GCP/Azure)
+    if (hostname === '169.254.169.254' || hostname === 'metadata.google.internal') return true;
+    
+    // Parse IP if hostname is an IP address
+    const ipMatch = hostname.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipMatch) {
+      const [, a, b] = ipMatch.map(Number);
+      // 127.x.x.x (loopback)
+      if (a === 127) return true;
+      // 10.x.x.x (private)
+      if (a === 10) return true;
+      // 172.16-31.x.x (private)
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      // 192.168.x.x (private)
+      if (a === 192 && b === 168) return true;
+      // 169.254.x.x (link-local)
+      if (a === 169 && b === 254) return true;
+      // 0.x.x.x
+      if (a === 0) return true;
+    }
+    
+    return false;
+  } catch {
+    return true; // Invalid URLs are treated as unsafe
+  }
+}
+
+/**
  * Verify proof URL is live and reachable
  * Returns { valid: true } or { valid: false, message: 'reason' }
  */
 async function verifyProofUrl(url) {
   if (!url) {
     return { valid: false, message: 'No proof URL provided' };
+  }
+
+  // SSRF prevention: block internal/private URLs
+  if (isPrivateOrInternalUrl(url)) {
+    return { valid: false, message: 'URL points to a private or internal network. Please provide a public URL.' };
   }
 
   // Check for placeholder URLs
@@ -651,6 +715,10 @@ app.post('/webhooks', (req, res) => {
  * GET /webhooks
  */
 app.get('/webhooks', (req, res) => {
+  const internalKey = req.headers['x-internal-key'];
+  if (internalKey !== process.env.INTERNAL_KEY) {
+    return res.status(401).json({ error: 'Admin auth required' });
+  }
   res.json(Array.from(webhooks.values()).map(w => ({
     id: w.id,
     name: w.name,
@@ -1963,8 +2031,14 @@ app.patch('/bounties/:id', async (req, res) => {
     return res.status(404).json({ error: 'Bounty not found' });
   }
   
-  // Merge provided fields with existing
-  const updates = req.body;
+  // SECURITY: Whitelist allowed fields to prevent mass assignment
+  const ALLOWED_PATCH_FIELDS = ['title', 'description', 'status', 'tags', 'requirements', 'deadline', 'feedback', 'reward', 'rewardFormatted', 'submissions', 'comments', 'rejections', 'claimedBy', 'claimedAt', 'escrow'];
+  const updates = {};
+  for (const key of Object.keys(req.body)) {
+    if (ALLOWED_PATCH_FIELDS.includes(key)) {
+      updates[key] = req.body[key];
+    }
+  }
   const merged = { ...bounty, ...updates, id: bounty.id, updatedAt: Date.now() };
   
   // Auto-fix: if submissions exist but status is open, set to submitted
@@ -2291,6 +2365,10 @@ app.get('/health', (req, res) => {
  * GET /admin/blocklist
  */
 app.get('/admin/blocklist', async (req, res) => {
+  const internalKey = req.headers['x-internal-key'];
+  if (internalKey !== process.env.INTERNAL_KEY) {
+    return res.status(401).json({ error: 'Admin auth required' });
+  }
   const result = await supabaseRequest('bounties', 'GET', { 
     query: 'select=data&data->>type=eq.blocklist' 
   });
@@ -2317,7 +2395,14 @@ app.patch('/admin/bounties/:id', async (req, res) => {
     return res.status(404).json({ error: 'Bounty not found' });
   }
   
-  const updates = req.body;
+  // SECURITY: Whitelist allowed fields to prevent mass assignment
+  const ALLOWED_ADMIN_FIELDS = ['title', 'description', 'status', 'tags', 'requirements', 'deadline', 'feedback', 'reward', 'rewardFormatted', 'submissions', 'comments', 'rejections', 'claimedBy', 'claimedAt', 'escrow', 'type', 'creator'];
+  const updates = {};
+  for (const key of Object.keys(req.body)) {
+    if (ALLOWED_ADMIN_FIELDS.includes(key)) {
+      updates[key] = req.body[key];
+    }
+  }
   const merged = { ...bounty, ...updates, id: bounty.id, updatedAt: Date.now() };
   const updated = await updateBounty(merged.id, merged);
   console.log(`[ADMIN FIX] Bounty #${merged.id} - updated: ${Object.keys(updates).join(', ')}`);
@@ -2329,6 +2414,10 @@ app.patch('/admin/bounties/:id', async (req, res) => {
  * POST /admin/blocklist
  */
 app.post('/admin/blocklist', async (req, res) => {
+  const internalKey = req.headers['x-internal-key'];
+  if (internalKey !== process.env.INTERNAL_KEY) {
+    return res.status(401).json({ error: 'Admin auth required' });
+  }
   const { wallet, reason, blockedBy } = req.body;
   
   if (!wallet) {
@@ -2382,6 +2471,10 @@ app.post('/admin/blocklist', async (req, res) => {
  * DELETE /admin/blocklist/:wallet
  */
 app.delete('/admin/blocklist/:wallet', async (req, res) => {
+  const internalKey = req.headers['x-internal-key'];
+  if (internalKey !== process.env.INTERNAL_KEY) {
+    return res.status(401).json({ error: 'Admin auth required' });
+  }
   const normalized = req.params.wallet.toLowerCase();
   
   const result = await supabaseRequest('bounties', 'GET', { 
@@ -2580,11 +2673,11 @@ app.get('/', async (req, res) => {
     .slice(0, 10)
     .map(b => `
       <div class="bounty">
-        <h3>${b.title || 'Untitled'}</h3>
-        <p>${(b.description || '').slice(0, 150)}${(b.description || '').length > 150 ? '...' : ''}</p>
+        <h3>${esc(b.title || 'Untitled')}</h3>
+        <p>${esc((b.description || '').slice(0, 150))}${(b.description || '').length > 150 ? '...' : ''}</p>
         <div class="meta">
-          <span class="reward">💰 ${b.rewardFormatted || '0 USDC'}</span>
-          <span class="tags">${(b.tags || []).map(t => `<span class="tag">#${t}</span>`).join(' ')}</span>
+          <span class="reward">💰 ${esc(b.rewardFormatted || '0 USDC')}</span>
+          <span class="tags">${(b.tags || []).map(t => '<span class="tag">#' + esc(t) + '</span>').join(' ')}</span>
         </div>
       </div>
     `).join('');
